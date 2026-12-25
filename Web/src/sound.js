@@ -25,6 +25,8 @@ export class Sound {
     if (this.context) { this.context.resume(); return; }
     const Context = window.AudioContext ?? window.webkitAudioContext;
     if (!Context) { return; }
+    // iPhones otherwise stay silent while the ring switch is off.
+    if (navigator.audioSession) { navigator.audioSession.type = 'playback'; }
     this.context = new Context();
     this.context.resume();
     this.volume = this.context.createGain();

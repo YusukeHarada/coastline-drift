@@ -16,6 +16,9 @@ const RIVAL_TINTS = [[0.01, 0.08, 0.5], [0.5, 0.01, 0.01], [0.7, 0.7, 0.72], [0.
 const RIVAL_CARS = ['Racer', 'Hyper', 'Coupe'];
 // Sharpest first: how many pixels to draw at most per point, and the shadow picture's size.
 const QUALITY = [{ ratio: 1.5, shadow: 4096 }, { ratio: 1, shadow: 2048 }, { ratio: 0.75, shadow: 1024 }, { ratio: 0.6, shadow: 0 }];
+// Phones have small, very fine screens and little memory.
+const PHONE_QUALITY = [{ ratio: 2, shadow: 2048 }, { ratio: 1.5, shadow: 1024 }, { ratio: 1.1, shadow: 1024 }, { ratio: 0.8, shadow: 0 }];
+const PHONE_FULL_SIZE = ['T_Road_D', 'T_Road_N', 'T_Trees']; // seen up close, or spoiled at the edges by shrinking
 const SHADOW_REACH = 65;
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -27,6 +30,18 @@ function loadPicture(url) {
     image.onerror = () => reject(new Error('A picture could not be read.'));
     image.src = url;
   });
+}
+
+// Half the width and height is a quarter of the memory.
+async function loadHalf(url) {
+  const image = await loadPicture(url);
+  const half = document.createElement('canvas');
+  half.width = Math.max(1, image.width / 2);
+  half.height = Math.max(1, image.height / 2);
+  const c = half.getContext('2d');
+  c.imageSmoothingQuality = 'high';
+  c.drawImage(image, 0, 0, half.width, half.height);
+  return half;
 }
 
 // Swaps one step of three.js's standard surface for our own.
@@ -48,7 +63,9 @@ export class World {
   level = 0;
   seaTime = { value: 0 };
 
-  constructor(canvas) {
+  constructor(canvas, phone = false) {
+    this.phone = phone;
+    this.quality = phone ? PHONE_QUALITY : QUALITY;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.1;
@@ -62,17 +79,19 @@ export class World {
   async load(core, progress) {
     const names = Object.keys(pictures);
     let done = 0;
-    const images = Object.fromEntries(await Promise.all(names.map(async (name) => {
-      const image = await loadPicture(pictures[name]);
+    const images = {};
+    const loadOne = async (name) => {
+      images[name] = await (this.phone && !PHONE_FULL_SIZE.includes(name) ? loadHalf : loadPicture)(pictures[name]);
       progress(++done / (names.length + 3));
-      return [name, image];
-    })));
+    };
+    // One at a time on phones, so the full-size pictures are never in memory together.
+    if (this.phone) { for (const name of names) { await loadOne(name); } } else { await Promise.all(names.map(loadOne)); }
     const tex = Object.fromEntries(names.map((name) => {
       const t = new THREE.Texture(images[name]);
       t.flipY = false;
       t.wrapS = t.wrapT = THREE.RepeatWrapping;
       t.colorSpace = /_(N|M)$/.test(name) ? THREE.NoColorSpace : THREE.SRGBColorSpace;
-      t.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+      t.anisotropy = Math.min(this.phone ? 4 : 8, this.renderer.capabilities.getMaxAnisotropy());
       t.needsUpdate = true;
       return [name, t];
     }));
@@ -283,27 +302,27 @@ export class World {
 
     // Keep the shadows where the player looks, moving in whole shadow pixels so edges do not crawl.
     const target = this.sun.target.position.set(x + Math.cos(yaw) * SHADOW_REACH * 0.75, z, y + Math.sin(yaw) * SHADOW_REACH * 0.75);
-    const pixel = 2 * SHADOW_REACH / Math.max(1, QUALITY[this.level].shadow);
+    const pixel = 2 * SHADOW_REACH / Math.max(1, this.quality[this.level].shadow);
     const across = new THREE.Vector3(0, 1, 0).cross(SUN).normalize(), along = SUN.clone().cross(across);
     for (const axis of [across, along]) { target.addScaledVector(axis, -(target.dot(axis) % pixel)); }
     this.sun.position.copy(target).addScaledVector(SUN, 250);
   }
 
   setQuality(level) {
-    this.level = clamp(level, 0, QUALITY.length - 1);
-    const { shadow } = QUALITY[this.level];
+    this.level = clamp(level, 0, this.quality.length - 1);
+    const { shadow } = this.quality[this.level];
     this.sun.castShadow = shadow > 0;
     if (shadow > 0) { this.sun.shadow.mapSize.set(shadow, shadow); }
     this.sun.shadow.map?.dispose();
     this.sun.shadow.map = null;
     this.resize(this.width, this.height);
   }
-  get canGoLower() { return this.level < QUALITY.length - 1; }
+  get canGoLower() { return this.level < this.quality.length - 1; }
 
   resize(width, height) {
     this.width = width;
     this.height = height;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, QUALITY[this.level].ratio));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.quality[this.level].ratio));
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
   }
